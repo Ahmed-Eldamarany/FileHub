@@ -3,8 +3,14 @@ const FORMAT_CONFIG = {
   JPG: { mime: 'image/jpeg', ext: 'jpg', disabled: false, label: 'JPG' },
   WEBP: { mime: 'image/webp', ext: 'webp', disabled: false, label: 'WEBP' },
   PDF: { mime: 'application/pdf', ext: 'pdf', disabled: false, label: 'PDF' },
+  TXT: { mime: 'text/plain; charset=utf-8', ext: 'txt', disabled: false, label: 'TXT' },
+  MD: { mime: 'text/markdown; charset=utf-8', ext: 'md', disabled: false, label: 'MD' },
+  HTML: { mime: 'text/html; charset=utf-8', ext: 'html', disabled: false, label: 'HTML' },
 };
-const ALL_FORMATS = ['PNG', 'JPG', 'WEBP', 'PDF'];
+const IMAGE_FORMATS = ['PNG', 'JPG', 'WEBP', 'PDF'];
+const DOCUMENT_FORMATS = ['PDF', 'HTML', 'MD', 'TXT'];
+const PDF_TARGETS = ['PNG', 'JPG', 'WEBP', 'TXT', 'HTML', 'MD'];
+const DOC_SOURCE_FORMATS = new Set(['DOCX', 'TXT', 'MD', 'HTML']);
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const CENTER = 260;
 const OUTER_R = 246;
@@ -14,6 +20,8 @@ const EXPORT_QUALITY = 0.92;
 const IMAGE_EXTENSIONS = new Set([
   'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'tiff', 'tif', 'ico', 'avif', 'heic', 'heif',
 ]);
+const DOC_EXTENSIONS = new Set(['txt', 'md', 'markdown', 'html', 'htm', 'docx']);
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 const dropZone = document.getElementById('drop-zone');
 const fileInput = document.getElementById('file-input');
@@ -28,6 +36,7 @@ const statusBanner = document.getElementById('status-banner');
 
 let activeFile = null;
 let dragDepth = 0;
+let pdfJsPromise = null;
 
 function polarToCartesian(cx, cy, radius, angleDeg) {
   const rad = (angleDeg * Math.PI) / 180;
@@ -61,12 +70,20 @@ function getSourceFormat(file) {
   if (type === 'image/jpeg' || ext === 'jpg' || ext === 'jpeg') return 'JPG';
   if (type === 'image/webp' || ext === 'webp') return 'WEBP';
   if (type === 'application/pdf' || ext === 'pdf') return 'PDF';
+  if (type === DOCX_MIME || ext === 'docx') return 'DOCX';
+  if (type === 'text/markdown' || ext === 'md' || ext === 'markdown') return 'MD';
+  if (type === 'text/html' || ext === 'html' || ext === 'htm') return 'HTML';
+  if (type === 'text/plain' || ext === 'txt') return 'TXT';
   return 'OTHER';
 }
 
 function getTargetFormats(file) {
   const sourceFormat = getSourceFormat(file);
-  return ALL_FORMATS.filter((format) => format !== sourceFormat);
+  if (sourceFormat === 'PDF') return PDF_TARGETS;
+  if (DOC_SOURCE_FORMATS.has(sourceFormat)) {
+    return DOCUMENT_FORMATS.filter((format) => format !== sourceFormat);
+  }
+  return IMAGE_FORMATS.filter((format) => format !== sourceFormat);
 }
 
 function buildRadialMenu(formats) {
@@ -142,7 +159,7 @@ function buildRadialMenu(formats) {
           const candidate = droppedFiles[0];
           if (!isSupportedFile(candidate)) {
             closeMenu();
-            showRejectMessage(`"${candidate.name}" is not an image or PDF.`);
+            showRejectMessage(`"${candidate.name}" is not a supported image or document.`);
             return;
           }
           setActiveFile(candidate);
@@ -176,11 +193,19 @@ function formatBytes(bytes) {
 
 function isSupportedFile(file) {
   if (!file) return false;
-  if (file.type === 'application/pdf' || file.type.startsWith('image/')) {
+  const type = (file.type || '').toLowerCase();
+  if (
+    type === 'application/pdf' ||
+    type.startsWith('image/') ||
+    type === DOCX_MIME ||
+    type === 'text/plain' ||
+    type === 'text/markdown' ||
+    type === 'text/html'
+  ) {
     return true;
   }
-  const ext = file.name.split('.').pop().toLowerCase();
-  return ext === 'pdf' || IMAGE_EXTENSIONS.has(ext);
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  return ext === 'pdf' || IMAGE_EXTENSIONS.has(ext) || DOC_EXTENSIONS.has(ext);
 }
 
 function setActiveFile(file) {
@@ -259,7 +284,6 @@ async function decodeImage(file) {
   try {
     return await createImageBitmap(file);
   } catch (bitmapError) {
-    // Fallback to HTMLImageElement for formats like SVG where createImageBitmap may fail
     const url = URL.createObjectURL(file);
     try {
       const img = await new Promise((resolve, reject) => {
@@ -278,8 +302,6 @@ async function decodeImage(file) {
   }
 }
 
-let pdfJsPromise = null;
-
 async function getPdfJs() {
   if (!pdfJsPromise) {
     pdfJsPromise = import('/node_modules/pdfjs-dist/build/pdf.min.mjs').then((pdfjsLib) => {
@@ -288,6 +310,255 @@ async function getPdfJs() {
     });
   }
   return pdfJsPromise;
+}
+
+function escapeHtml(text) {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+function wrapHtmlDocument(title, bodyHtml) {
+  return [
+    '<!DOCTYPE html>',
+    '<html lang="en">',
+    '<head>',
+    '<meta charset="UTF-8" />',
+    `<title>${escapeHtml(title)}</title>`,
+    '<style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.6;color:#141414;}pre{white-space:pre-wrap;font-family:inherit;}</style>',
+    '</head>',
+    `<body>${bodyHtml}</body>`,
+    '</html>',
+  ].join('\n');
+}
+
+function htmlToPlainText(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  doc.querySelectorAll('script,style').forEach((node) => node.remove());
+  return (doc.body.innerText || doc.body.textContent || '').trim();
+}
+
+function htmlToMarkdown(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  doc.querySelectorAll('script,style').forEach((node) => node.remove());
+
+  const lines = [];
+  const walk = (node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return node.textContent || '';
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      return '';
+    }
+    const tag = node.tagName.toLowerCase();
+    const inner = Array.from(node.childNodes).map(walk).join('').trim();
+    if (!inner) return '';
+
+    if (/^h[1-6]$/.test(tag)) {
+      lines.push(`${'#'.repeat(Number(tag[1]))} ${inner}\n`);
+      return '';
+    }
+    if (tag === 'li') {
+      lines.push(`- ${inner}`);
+      return '';
+    }
+    if (tag === 'p' || tag === 'div' || tag === 'pre') {
+      lines.push(`${inner}\n`);
+      return '';
+    }
+    if (tag === 'strong' || tag === 'b') return `**${inner}**`;
+    if (tag === 'em' || tag === 'i') return `*${inner}*`;
+    if (tag === 'code') return `\`${inner}\``;
+    return inner;
+  };
+
+  Array.from(doc.body.childNodes).forEach((child) => {
+    const chunk = walk(child);
+    if (chunk && chunk.trim()) lines.push(chunk.trim());
+  });
+
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+async function extractPdfText(sourceFile) {
+  const pdfjsLib = await getPdfJs();
+  const data = new Uint8Array(await sourceFile.arrayBuffer());
+  const pdf = await pdfjsLib.getDocument({ data }).promise;
+  const pages = [];
+
+  for (let i = 1; i <= pdf.numPages; i += 1) {
+    const page = await pdf.getPage(i);
+    const content = await page.getTextContent();
+    const strings = content.items.map((item) => item.str || '');
+    pages.push(strings.join(' ').replace(/\s+/g, ' ').trim());
+  }
+
+  return pages.filter(Boolean).join('\n\n');
+}
+
+async function extractDocumentContent(sourceFile, sourceFormat) {
+  const title = sourceFile.name.replace(/\.[^.]+$/, '');
+
+  if (sourceFormat === 'TXT') {
+    const text = await sourceFile.text();
+    return {
+      text,
+      markdown: text,
+      html: wrapHtmlDocument(title, `<pre>${escapeHtml(text)}</pre>`),
+    };
+  }
+
+  if (sourceFormat === 'MD') {
+    const markdown = await sourceFile.text();
+    const bodyHtml = window.marked ? window.marked.parse(markdown) : `<pre>${escapeHtml(markdown)}</pre>`;
+    return {
+      text: htmlToPlainText(bodyHtml) || markdown,
+      markdown,
+      html: wrapHtmlDocument(title, bodyHtml),
+    };
+  }
+
+  if (sourceFormat === 'HTML') {
+    const rawHtml = await sourceFile.text();
+    return {
+      text: htmlToPlainText(rawHtml),
+      markdown: htmlToMarkdown(rawHtml),
+      html: rawHtml,
+    };
+  }
+
+  if (sourceFormat === 'DOCX') {
+    if (!window.mammoth) {
+      throw new Error('DOCX library failed to load.');
+    }
+    const arrayBuffer = await sourceFile.arrayBuffer();
+    const result = await window.mammoth.convertToHtml({ arrayBuffer });
+    const bodyHtml = result.value || '';
+    return {
+      text: htmlToPlainText(bodyHtml),
+      markdown: htmlToMarkdown(bodyHtml),
+      html: wrapHtmlDocument(title, bodyHtml),
+    };
+  }
+
+  if (sourceFormat === 'PDF') {
+    const text = await extractPdfText(sourceFile);
+    const bodyHtml = text
+      .split(/\n{2,}/)
+      .map((para) => `<p>${escapeHtml(para)}</p>`)
+      .join('\n');
+    return {
+      text,
+      markdown: text,
+      html: wrapHtmlDocument(title, bodyHtml),
+    };
+  }
+
+  throw new Error(`Unsupported document format: ${sourceFormat}`);
+}
+
+function wrapLinesByWidth(text, maxChars) {
+  const wrapped = [];
+  const paragraphs = (text || ' ').split(/\r?\n/);
+
+  paragraphs.forEach((paragraph) => {
+    if (!paragraph.trim()) {
+      wrapped.push('');
+      return;
+    }
+    const words = paragraph.split(/\s+/);
+    let current = '';
+    words.forEach((word) => {
+      if (!current) {
+        current = word;
+      } else if (current.length + 1 + word.length <= maxChars) {
+        current += ` ${word}`;
+      } else {
+        wrapped.push(current);
+        current = word;
+      }
+    });
+    if (current) wrapped.push(current);
+  });
+
+  return wrapped;
+}
+
+async function renderUnicodeTextToPdf(text) {
+  const pdfDoc = await window.PDFLib.PDFDocument.create();
+  const pageWidth = 595.28;
+  const pageHeight = 841.89;
+  const scale = 2;
+  const margin = 48;
+  const lineHeight = 20;
+  const linesPerPage = Math.floor((pageHeight - margin * 2) / lineHeight);
+  const lines = wrapLinesByWidth(text, 72);
+
+  for (let start = 0; start < lines.length; start += linesPerPage) {
+    const chunk = lines.slice(start, start + linesPerPage);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(pageWidth * scale);
+    canvas.height = Math.round(pageHeight * scale);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D context is unavailable.');
+
+    ctx.scale(scale, scale);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, pageWidth, pageHeight);
+    ctx.fillStyle = '#141414';
+    ctx.font = '13px system-ui, sans-serif';
+
+    chunk.forEach((line, idx) => {
+      ctx.fillText(line, margin, margin + (idx + 1) * lineHeight);
+    });
+
+    const pngBlob = await canvasToBlob(canvas, 'image/png', 1.0);
+    const pngImage = await pdfDoc.embedPng(await pngBlob.arrayBuffer());
+    const page = pdfDoc.addPage([pageWidth, pageHeight]);
+    page.drawImage(pngImage, { x: 0, y: 0, width: pageWidth, height: pageHeight });
+  }
+
+  const pdfBytes = await pdfDoc.save();
+  return new Blob([pdfBytes], { type: 'application/pdf' });
+}
+
+async function textToPdfBlob(text) {
+  if (!window.PDFLib || !window.PDFLib.PDFDocument) {
+    throw new Error('PDF library failed to load.');
+  }
+
+  const hasNonWinAnsi = /[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/.test(text);
+  if (hasNonWinAnsi) {
+    return renderUnicodeTextToPdf(text);
+  }
+
+  const pdfDoc = await window.PDFLib.PDFDocument.create();
+  const font = await pdfDoc.embedFont(window.PDFLib.StandardFonts.Helvetica);
+  const fontSize = 11;
+  const lineHeight = 16;
+  const margin = 48;
+  const pageWidth = 595.28;
+  const pageHeight = 841.89;
+  const lines = wrapLinesByWidth(text, 85);
+
+  let page = pdfDoc.addPage([pageWidth, pageHeight]);
+  let y = pageHeight - margin;
+
+  lines.forEach((line) => {
+    if (y < margin + lineHeight) {
+      page = pdfDoc.addPage([pageWidth, pageHeight]);
+      y = pageHeight - margin;
+    }
+    if (line) {
+      page.drawText(line, { x: margin, y, size: fontSize, font });
+    }
+    y -= lineHeight;
+  });
+
+  const pdfBytes = await pdfDoc.save();
+  return new Blob([pdfBytes], { type: 'application/pdf' });
 }
 
 async function convertPdfToImage(sourceFile, targetFormat, config) {
@@ -391,11 +662,22 @@ async function triggerConversion(format) {
     let blob;
     let labelPrefix = `Converted to ${format}`;
 
-    if (sourceFormat === 'PDF') {
+    if (sourceFormat === 'PDF' && (format === 'PNG' || format === 'JPG' || format === 'WEBP')) {
       const result = await convertPdfToImage(sourceFile, format, config);
       blob = result.blob;
       if (result.numPages > 1) {
         labelPrefix = `Converted page 1 of ${result.numPages} to ${format}`;
+      }
+    } else if (DOC_SOURCE_FORMATS.has(sourceFormat) || sourceFormat === 'PDF') {
+      const doc = await extractDocumentContent(sourceFile, sourceFormat);
+      if (format === 'PDF') {
+        blob = await textToPdfBlob(doc.text);
+      } else if (format === 'HTML') {
+        blob = new Blob([doc.html], { type: config.mime });
+      } else if (format === 'MD') {
+        blob = new Blob([doc.markdown], { type: config.mime });
+      } else {
+        blob = new Blob([doc.text], { type: config.mime });
       }
     } else if (format === 'PDF') {
       blob = await convertImageToPdf(sourceFile);
@@ -420,7 +702,7 @@ function handleIncomingFile(file) {
   if (!file) return;
   if (!isSupportedFile(file)) {
     closeMenu();
-    showRejectMessage(`"${file.name}" was ignored. Only images and PDFs open the menu.`);
+    showRejectMessage(`"${file.name}" was ignored. Supported: Images, PDF, DOCX, MD, HTML, TXT.`);
     return;
   }
   openMenu(file);
@@ -514,4 +796,4 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-buildRadialMenu(ALL_FORMATS);
+buildRadialMenu(IMAGE_FORMATS);

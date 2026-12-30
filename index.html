@@ -15,8 +15,8 @@
 
     <div id="idle-view" class="idle-view">
       <div class="brand-mark">FILEHUB</div>
-      <h1 class="headline">Drop an image or PDF anywhere</h1>
-      <p class="subline">PNG, JPG, WEBP, or PDF — click anywhere to browse</p>
+      <h1 class="headline">Drop a file anywhere</h1>
+      <p class="subline">Images, PDF, DOCX, Markdown, HTML, or TXT — click anywhere to browse</p>
       <p id="reject-message" class="reject-message" role="status" aria-live="polite" hidden></p>
     </div>
 
@@ -36,6 +36,8 @@
   </main>
 
   <script src="/node_modules/pdf-lib/dist/pdf-lib.min.js"></script>
+  <script src="/node_modules/mammoth/mammoth.browser.min.js"></script>
+  <script src="/node_modules/marked/lib/marked.umd.js"></script>
   <script type="module" src="app.js"></script>
 </body>
 </html>
