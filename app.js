@@ -255,20 +255,50 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+async function decodeImage(file) {
+  try {
+    return await createImageBitmap(file);
+  } catch (bitmapError) {
+    // Fallback to HTMLImageElement for formats like SVG where createImageBitmap may fail
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(bitmapError);
+        el.src = url;
+      });
+      if (!img.naturalWidth || !img.naturalHeight) {
+        throw bitmapError;
+      }
+      return img;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+}
+
 async function triggerConversion(format) {
   if (!activeFile) return;
   const config = FORMAT_CONFIG[format];
   if (!config || config.disabled) return;
 
   const sourceFile = activeFile;
+  if (getSourceFormat(sourceFile) === 'PDF') {
+    showBanner('PDF input is not supported yet (requires a PDF library).', true);
+    return;
+  }
+
   showBanner(`Converting to ${format}...`, false);
 
-  let bitmap = null;
+  let source = null;
   try {
-    bitmap = await createImageBitmap(sourceFile);
+    source = await decodeImage(sourceFile);
+    const width = source.naturalWidth || source.width;
+    const height = source.naturalHeight || source.height;
     const canvas = document.createElement('canvas');
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
+    canvas.width = width;
+    canvas.height = height;
 
     const ctx = canvas.getContext('2d');
     if (!ctx) {
@@ -280,7 +310,7 @@ async function triggerConversion(format) {
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
 
-    ctx.drawImage(bitmap, 0, 0);
+    ctx.drawImage(source, 0, 0, width, height);
     const blob = await canvasToBlob(canvas, config.mime, EXPORT_QUALITY);
     const outputName = buildOutputFilename(sourceFile.name, config.ext);
     downloadBlob(blob, outputName);
@@ -290,11 +320,11 @@ async function triggerConversion(format) {
       false,
     );
   } catch (error) {
-    const detail = error && error.message ? error.message : 'Unable to convert this file.';
+    const detail = error && error.message ? error.message : 'Unable to decode or convert this file.';
     showBanner(`Conversion failed: ${detail}`, true);
   } finally {
-    if (bitmap && typeof bitmap.close === 'function') {
-      bitmap.close();
+    if (source && typeof source.close === 'function') {
+      source.close();
     }
   }
 }
