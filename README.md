@@ -24,7 +24,7 @@ Or directly:
 node server.js
 ```
 
-Then open [http://127.0.0.1:6666](http://127.0.0.1:6666) in your browser.
+Then open [http://localhost:6660](http://localhost:6660) in your browser.
 
 You can override the port with the `PORT` environment variable:
 

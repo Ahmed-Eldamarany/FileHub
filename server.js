@@ -2,7 +2,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
-const PORT = Number(process.env.PORT) || 6666;
+const PORT = Number(process.env.PORT) || 6660;
 const ROOT = __dirname;
 
 const MIME_TYPES = {
@@ -40,6 +40,6 @@ const server = http.createServer((req, res) => {
   });
 });
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`FileHub running at http://127.0.0.1:${PORT}`);
+server.listen(PORT, () => {
+  console.log(`FileHub running at http://localhost:${PORT}`);
 });

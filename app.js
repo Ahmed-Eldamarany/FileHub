@@ -1,9 +1,16 @@
-const FORMATS = ['PNG', 'JPG', 'WEBP', 'PDF'];
+const FORMAT_CONFIG = {
+  PNG: { mime: 'image/png', ext: 'png', disabled: false, label: 'PNG' },
+  JPG: { mime: 'image/jpeg', ext: 'jpg', disabled: false, label: 'JPG' },
+  WEBP: { mime: 'image/webp', ext: 'webp', disabled: false, label: 'WEBP' },
+  PDF: { mime: 'application/pdf', ext: 'pdf', disabled: true, label: 'PDF - coming soon' },
+};
+const ALL_FORMATS = ['PNG', 'JPG', 'WEBP', 'PDF'];
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const CENTER = 260;
 const OUTER_R = 246;
 const INNER_R = 104;
 const LABEL_R = (OUTER_R + INNER_R) / 2;
+const EXPORT_QUALITY = 0.92;
 const IMAGE_EXTENSIONS = new Set([
   'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'tiff', 'tif', 'ico', 'avif', 'heic', 'heif',
 ]);
@@ -20,7 +27,6 @@ const fileSizeEl = document.getElementById('file-size');
 const statusBanner = document.getElementById('status-banner');
 
 let activeFile = null;
-let statusTimer = null;
 let dragDepth = 0;
 
 function polarToCartesian(cx, cy, radius, angleDeg) {
@@ -47,11 +53,29 @@ function createAnnularSectorPath(startDeg, endDeg) {
   ].join(' ');
 }
 
-function buildRadialMenu() {
-  const step = 360 / FORMATS.length;
-  const offset = -135;
+function getSourceFormat(file) {
+  const type = (file.type || '').toLowerCase();
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
 
-  FORMATS.forEach((format, index) => {
+  if (type === 'image/png' || ext === 'png') return 'PNG';
+  if (type === 'image/jpeg' || ext === 'jpg' || ext === 'jpeg') return 'JPG';
+  if (type === 'image/webp' || ext === 'webp') return 'WEBP';
+  if (type === 'application/pdf' || ext === 'pdf') return 'PDF';
+  return 'OTHER';
+}
+
+function getTargetFormats(file) {
+  const sourceFormat = getSourceFormat(file);
+  return ALL_FORMATS.filter((format) => format !== sourceFormat);
+}
+
+function buildRadialMenu(formats) {
+  radialSvg.replaceChildren();
+  const step = 360 / formats.length;
+  const offset = -90 - step / 2;
+
+  formats.forEach((format, index) => {
+    const config = FORMAT_CONFIG[format];
     const startDeg = offset + index * step;
     const endDeg = startDeg + step;
     const midDeg = startDeg + step / 2;
@@ -59,10 +83,16 @@ function buildRadialMenu() {
 
     const group = document.createElementNS(SVG_NS, 'g');
     group.classList.add('segment-group');
+    if (config.disabled) {
+      group.classList.add('is-disabled');
+      group.setAttribute('aria-disabled', 'true');
+      group.setAttribute('tabindex', '-1');
+    } else {
+      group.setAttribute('role', 'button');
+      group.setAttribute('tabindex', '0');
+    }
     group.dataset.format = format;
-    group.setAttribute('role', 'button');
-    group.setAttribute('tabindex', '0');
-    group.setAttribute('aria-label', `Convert to ${format}`);
+    group.setAttribute('aria-label', config.disabled ? config.label : `Convert to ${format}`);
 
     const path = document.createElementNS(SVG_NS, 'path');
     path.classList.add('segment-path');
@@ -72,53 +102,65 @@ function buildRadialMenu() {
     label.classList.add('segment-label');
     label.setAttribute('x', labelPos.x.toFixed(2));
     label.setAttribute('y', labelPos.y.toFixed(2));
-    label.textContent = format;
+    label.textContent = config.label;
 
     group.appendChild(path);
     group.appendChild(label);
 
-    group.addEventListener('click', (event) => {
-      event.stopPropagation();
-      triggerConversion(format);
-    });
-
-    group.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
+    if (!config.disabled) {
+      group.addEventListener('click', (event) => {
+        event.stopPropagation();
         triggerConversion(format);
-      }
-    });
+      });
 
-    group.addEventListener('dragover', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      group.classList.add('is-active');
-    });
-
-    group.addEventListener('dragleave', () => {
-      group.classList.remove('is-active');
-    });
-
-    group.addEventListener('drop', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      group.classList.remove('is-active');
-      dropZone.classList.remove('is-dragging');
-      dragDepth = 0;
-
-      const droppedFiles = event.dataTransfer && event.dataTransfer.files;
-      if (droppedFiles && droppedFiles.length > 0) {
-        const candidate = droppedFiles[0];
-        if (!isSupportedFile(candidate)) {
-          closeMenu();
-          showRejectMessage(`"${candidate.name}" is not an image or PDF.`);
-          return;
+      group.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          triggerConversion(format);
         }
-        setActiveFile(candidate);
-      }
+      });
 
-      triggerConversion(format);
-    });
+      group.addEventListener('dragover', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        group.classList.add('is-active');
+      });
+
+      group.addEventListener('dragleave', () => {
+        group.classList.remove('is-active');
+      });
+
+      group.addEventListener('drop', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        group.classList.remove('is-active');
+        dropZone.classList.remove('is-dragging');
+        dragDepth = 0;
+
+        const droppedFiles = event.dataTransfer && event.dataTransfer.files;
+        if (droppedFiles && droppedFiles.length > 0) {
+          const candidate = droppedFiles[0];
+          if (!isSupportedFile(candidate)) {
+            closeMenu();
+            showRejectMessage(`"${candidate.name}" is not an image or PDF.`);
+            return;
+          }
+          setActiveFile(candidate);
+        }
+
+        triggerConversion(format);
+      });
+    } else {
+      group.addEventListener('dragover', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+
+      group.addEventListener('drop', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+    }
 
     radialSvg.appendChild(group);
   });
@@ -149,19 +191,20 @@ function setActiveFile(file) {
 }
 
 function openMenu(file) {
-  clearTimeout(statusTimer);
   statusBanner.hidden = true;
+  statusBanner.classList.remove('is-error');
   rejectMessage.hidden = true;
   setActiveFile(file);
+  buildRadialMenu(getTargetFormats(file));
   idleView.hidden = true;
   radialOverlay.hidden = false;
   dropZone.classList.add('is-menu-open');
 }
 
 function closeMenu() {
-  clearTimeout(statusTimer);
   activeFile = null;
   statusBanner.hidden = true;
+  statusBanner.classList.remove('is-error');
   radialOverlay.hidden = true;
   idleView.hidden = false;
   dropZone.classList.remove('is-menu-open');
@@ -173,15 +216,87 @@ function showRejectMessage(text) {
   rejectMessage.hidden = false;
 }
 
-function triggerConversion(format) {
-  if (!activeFile) return;
-  clearTimeout(statusTimer);
-  statusBanner.textContent = `Converting to ${format}...`;
+function showBanner(text, isError = false) {
+  statusBanner.textContent = text;
+  statusBanner.classList.toggle('is-error', isError);
   statusBanner.hidden = false;
+}
 
-  statusTimer = setTimeout(() => {
-    statusBanner.textContent = 'Not implemented yet';
-  }, 850);
+function buildOutputFilename(originalName, ext) {
+  const dotIndex = originalName.lastIndexOf('.');
+  const baseName = dotIndex > 0 ? originalName.slice(0, dotIndex) : originalName;
+  return `${baseName}-converted.${ext}`;
+}
+
+function canvasToBlob(canvas, mime, quality) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) {
+          reject(new Error(`Browser could not encode ${mime}.`));
+          return;
+        }
+        resolve(blob);
+      },
+      mime,
+      quality,
+    );
+  });
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function triggerConversion(format) {
+  if (!activeFile) return;
+  const config = FORMAT_CONFIG[format];
+  if (!config || config.disabled) return;
+
+  const sourceFile = activeFile;
+  showBanner(`Converting to ${format}...`, false);
+
+  let bitmap = null;
+  try {
+    bitmap = await createImageBitmap(sourceFile);
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas 2D context is unavailable.');
+    }
+
+    if (format === 'JPG') {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
+    ctx.drawImage(bitmap, 0, 0);
+    const blob = await canvasToBlob(canvas, config.mime, EXPORT_QUALITY);
+    const outputName = buildOutputFilename(sourceFile.name, config.ext);
+    downloadBlob(blob, outputName);
+
+    showBanner(
+      `Converted to ${format}: ${formatBytes(sourceFile.size)} \u2192 ${formatBytes(blob.size)}`,
+      false,
+    );
+  } catch (error) {
+    const detail = error && error.message ? error.message : 'Unable to convert this file.';
+    showBanner(`Conversion failed: ${detail}`, true);
+  } finally {
+    if (bitmap && typeof bitmap.close === 'function') {
+      bitmap.close();
+    }
+  }
 }
 
 function handleIncomingFile(file) {
@@ -282,4 +397,4 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-buildRadialMenu();
+buildRadialMenu(ALL_FORMATS);

@@ -169,6 +169,30 @@ body {
   fill: var(--accent-ink);
 }
 
+.segment-group.is-disabled {
+  cursor: not-allowed;
+}
+
+.segment-group.is-disabled .segment-path {
+  fill: var(--bg);
+}
+
+.segment-group.is-disabled .segment-label {
+  fill: var(--muted);
+  font-size: 14px;
+  letter-spacing: 0.02em;
+}
+
+.segment-group.is-disabled:hover .segment-path,
+.segment-group.is-disabled.is-active .segment-path {
+  fill: var(--bg);
+}
+
+.segment-group.is-disabled:hover .segment-label,
+.segment-group.is-disabled.is-active .segment-label {
+  fill: var(--muted);
+}
+
 .radial-center {
   position: absolute;
   width: 40%;
@@ -233,4 +257,9 @@ body {
   font-weight: 700;
   background-color: var(--ink);
   color: var(--surface);
+}
+
+.status-banner.is-error {
+  background-color: var(--accent);
+  color: var(--accent-ink);
 }
