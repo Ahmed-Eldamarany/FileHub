@@ -6,11 +6,21 @@ const FORMAT_CONFIG = {
   TXT: { mime: 'text/plain; charset=utf-8', ext: 'txt', disabled: false, label: 'TXT' },
   MD: { mime: 'text/markdown; charset=utf-8', ext: 'md', disabled: false, label: 'MD' },
   HTML: { mime: 'text/html; charset=utf-8', ext: 'html', disabled: false, label: 'HTML' },
+  MP3: { mime: 'audio/mpeg', ext: 'mp3', disabled: false, label: 'MP3' },
+  WAV: { mime: 'audio/wav', ext: 'wav', disabled: false, label: 'WAV' },
+  OGG: { mime: 'audio/ogg', ext: 'ogg', disabled: false, label: 'OGG' },
+  MP4: { mime: 'video/mp4', ext: 'mp4', disabled: false, label: 'MP4' },
+  WEBM: { mime: 'video/webm', ext: 'webm', disabled: false, label: 'WEBM' },
+  GIF: { mime: 'image/gif', ext: 'gif', disabled: false, label: 'GIF' },
 };
 const IMAGE_FORMATS = ['PNG', 'JPG', 'WEBP', 'PDF'];
 const DOCUMENT_FORMATS = ['PDF', 'HTML', 'MD', 'TXT'];
+const AUDIO_FORMATS = ['MP3', 'WAV', 'OGG'];
+const VIDEO_FORMATS = ['MP4', 'WEBM', 'GIF', 'MP3', 'WAV'];
 const PDF_TARGETS = ['PNG', 'JPG', 'WEBP', 'TXT', 'HTML', 'MD'];
 const DOC_SOURCE_FORMATS = new Set(['DOCX', 'TXT', 'MD', 'HTML']);
+const AUDIO_SOURCE_FORMATS = new Set(['MP3', 'WAV', 'OGG', 'AUDIO_OTHER']);
+const VIDEO_SOURCE_FORMATS = new Set(['MP4', 'WEBM', 'VIDEO_OTHER']);
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const CENTER = 260;
 const OUTER_R = 246;
@@ -21,6 +31,8 @@ const IMAGE_EXTENSIONS = new Set([
   'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'tiff', 'tif', 'ico', 'avif', 'heic', 'heif',
 ]);
 const DOC_EXTENSIONS = new Set(['txt', 'md', 'markdown', 'html', 'htm', 'docx']);
+const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'opus', 'wma']);
+const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v']);
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 const dropZone = document.getElementById('drop-zone');
@@ -37,6 +49,7 @@ const statusBanner = document.getElementById('status-banner');
 let activeFile = null;
 let dragDepth = 0;
 let pdfJsPromise = null;
+let ffmpegPromise = null;
 
 function polarToCartesian(cx, cy, radius, angleDeg) {
   const rad = (angleDeg * Math.PI) / 180;
@@ -74,6 +87,13 @@ function getSourceFormat(file) {
   if (type === 'text/markdown' || ext === 'md' || ext === 'markdown') return 'MD';
   if (type === 'text/html' || ext === 'html' || ext === 'htm') return 'HTML';
   if (type === 'text/plain' || ext === 'txt') return 'TXT';
+  if (type === 'audio/mpeg' || ext === 'mp3') return 'MP3';
+  if (type === 'audio/wav' || type === 'audio/x-wav' || ext === 'wav') return 'WAV';
+  if (type === 'audio/ogg' || ext === 'ogg') return 'OGG';
+  if (type.startsWith('audio/') || AUDIO_EXTENSIONS.has(ext)) return 'AUDIO_OTHER';
+  if (type === 'video/mp4' || ext === 'mp4') return 'MP4';
+  if (type === 'video/webm' || ext === 'webm') return 'WEBM';
+  if (type.startsWith('video/') || VIDEO_EXTENSIONS.has(ext)) return 'VIDEO_OTHER';
   return 'OTHER';
 }
 
@@ -82,6 +102,12 @@ function getTargetFormats(file) {
   if (sourceFormat === 'PDF') return PDF_TARGETS;
   if (DOC_SOURCE_FORMATS.has(sourceFormat)) {
     return DOCUMENT_FORMATS.filter((format) => format !== sourceFormat);
+  }
+  if (AUDIO_SOURCE_FORMATS.has(sourceFormat)) {
+    return AUDIO_FORMATS.filter((format) => format !== sourceFormat);
+  }
+  if (VIDEO_SOURCE_FORMATS.has(sourceFormat)) {
+    return VIDEO_FORMATS.filter((format) => format !== sourceFormat);
   }
   return IMAGE_FORMATS.filter((format) => format !== sourceFormat);
 }
@@ -197,6 +223,8 @@ function isSupportedFile(file) {
   if (
     type === 'application/pdf' ||
     type.startsWith('image/') ||
+    type.startsWith('audio/') ||
+    type.startsWith('video/') ||
     type === DOCX_MIME ||
     type === 'text/plain' ||
     type === 'text/markdown' ||
@@ -205,7 +233,13 @@ function isSupportedFile(file) {
     return true;
   }
   const ext = (file.name.split('.').pop() || '').toLowerCase();
-  return ext === 'pdf' || IMAGE_EXTENSIONS.has(ext) || DOC_EXTENSIONS.has(ext);
+  return (
+    ext === 'pdf' ||
+    IMAGE_EXTENSIONS.has(ext) ||
+    DOC_EXTENSIONS.has(ext) ||
+    AUDIO_EXTENSIONS.has(ext) ||
+    VIDEO_EXTENSIONS.has(ext)
+  );
 }
 
 function setActiveFile(file) {
@@ -682,6 +716,75 @@ async function convertImageToImage(sourceFile, format, config) {
   }
 }
 
+async function getFfmpeg(onProgress) {
+  if (!ffmpegPromise) {
+    ffmpegPromise = (async () => {
+      const { FFmpeg } = await import('/node_modules/@ffmpeg/ffmpeg/dist/esm/index.js');
+      const ffmpeg = new FFmpeg();
+      await ffmpeg.load({
+        coreURL: `${window.location.origin}/node_modules/@ffmpeg/core/dist/esm/ffmpeg-core.js`,
+        wasmURL: `${window.location.origin}/node_modules/@ffmpeg/core/dist/esm/ffmpeg-core.wasm`,
+      });
+      return ffmpeg;
+    })().catch((err) => {
+      ffmpegPromise = null;
+      throw err;
+    });
+  }
+
+  const ffmpeg = await ffmpegPromise;
+  ffmpeg.off('progress');
+  if (onProgress) {
+    ffmpeg.on('progress', onProgress);
+  }
+  return ffmpeg;
+}
+
+function buildFfmpegArgs(inputName, outputName, targetFormat) {
+  if (targetFormat === 'MP3') return ['-i', inputName, '-vn', '-ab', '192k', outputName];
+  if (targetFormat === 'WAV') return ['-i', inputName, '-vn', outputName];
+  if (targetFormat === 'OGG') return ['-i', inputName, '-vn', '-c:a', 'libvorbis', outputName];
+  if (targetFormat === 'MP4') {
+    return ['-i', inputName, '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', outputName];
+  }
+  if (targetFormat === 'WEBM') {
+    return ['-i', inputName, '-c:v', 'libvpx', '-c:a', 'libvorbis', outputName];
+  }
+  if (targetFormat === 'GIF') {
+    return ['-i', inputName, '-vf', 'fps=12,scale=480:-1:flags=lanczos', outputName];
+  }
+  throw new Error(`Unsupported media target: ${targetFormat}`);
+}
+
+async function convertMediaWithFfmpeg(sourceFile, targetFormat, config) {
+  showBanner(`Loading media engine...`, false);
+  const ffmpeg = await getFfmpeg(({ progress }) => {
+    if (typeof progress === 'number' && progress >= 0 && progress <= 1) {
+      const pct = Math.round(progress * 100);
+      showBanner(`Converting to ${targetFormat}... ${pct}%`, false);
+    }
+  });
+
+  showBanner(`Converting to ${targetFormat}...`, false);
+  const extMatch = sourceFile.name.match(/(\.[^.]+)$/);
+  const inputExt = extMatch ? extMatch[1].toLowerCase() : '';
+  const inputName = `input${inputExt}`;
+  const outputName = `output.${config.ext}`;
+
+  await ffmpeg.writeFile(inputName, new Uint8Array(await sourceFile.arrayBuffer()));
+  try {
+    const exitCode = await ffmpeg.exec(buildFfmpegArgs(inputName, outputName, targetFormat));
+    if (exitCode !== 0) {
+      throw new Error(`FFmpeg exited with code ${exitCode}.`);
+    }
+    const data = await ffmpeg.readFile(outputName);
+    return new Blob([data.buffer], { type: config.mime });
+  } finally {
+    await ffmpeg.deleteFile(inputName).catch(() => {});
+    await ffmpeg.deleteFile(outputName).catch(() => {});
+  }
+}
+
 async function triggerConversion(format) {
   if (!activeFile) return;
   const config = FORMAT_CONFIG[format];
@@ -712,6 +815,8 @@ async function triggerConversion(format) {
       } else {
         blob = new Blob([doc.text], { type: config.mime });
       }
+    } else if (AUDIO_SOURCE_FORMATS.has(sourceFormat) || VIDEO_SOURCE_FORMATS.has(sourceFormat)) {
+      blob = await convertMediaWithFfmpeg(sourceFile, format, config);
     } else if (format === 'PDF') {
       blob = await convertImageToPdf(sourceFile);
     } else {
@@ -734,7 +839,9 @@ function handleIncomingFile(file) {
   if (!file) return;
   if (!isSupportedFile(file)) {
     closeMenu();
-    showRejectMessage(`"${file.name}" was ignored. Supported: Images, PDF, DOCX, MD, HTML, TXT.`);
+    showRejectMessage(
+      `"${file.name}" was ignored. Supported: Images, PDF, Documents, Audio, and Video.`,
+    );
     return;
   }
   openMenu(file);
