@@ -561,11 +561,8 @@ async function textToPdfBlob(text) {
   return new Blob([pdfBytes], { type: 'application/pdf' });
 }
 
-async function convertPdfToImage(sourceFile, targetFormat, config) {
-  const pdfjsLib = await getPdfJs();
-  const data = new Uint8Array(await sourceFile.arrayBuffer());
-  const pdf = await pdfjsLib.getDocument({ data }).promise;
-  const page = await pdf.getPage(1);
+async function renderPdfPageToBlob(pdf, pageNumber, config) {
+  const page = await pdf.getPage(pageNumber);
   const viewport = page.getViewport({ scale: 2 });
 
   const canvas = document.createElement('canvas');
@@ -581,8 +578,44 @@ async function convertPdfToImage(sourceFile, targetFormat, config) {
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   await page.render({ canvasContext: ctx, viewport }).promise;
-  const blob = await canvasToBlob(canvas, config.mime, EXPORT_QUALITY);
-  return { blob, numPages: pdf.numPages };
+  return canvasToBlob(canvas, config.mime, EXPORT_QUALITY);
+}
+
+async function convertPdfToImage(sourceFile, targetFormat, config) {
+  const pdfjsLib = await getPdfJs();
+  const data = new Uint8Array(await sourceFile.arrayBuffer());
+  const pdf = await pdfjsLib.getDocument({ data }).promise;
+
+  if (pdf.numPages === 1) {
+    const blob = await renderPdfPageToBlob(pdf, 1, config);
+    return {
+      blob,
+      outputName: buildOutputFilename(sourceFile.name, config.ext),
+      labelPrefix: `Converted to ${targetFormat}`,
+    };
+  }
+
+  if (!window.JSZip) {
+    throw new Error('ZIP library failed to load.');
+  }
+
+  const zip = new window.JSZip();
+  const padWidth = String(pdf.numPages).length;
+
+  for (let i = 1; i <= pdf.numPages; i += 1) {
+    showBanner(`Converting page ${i} of ${pdf.numPages} to ${targetFormat}...`, false);
+    const pageBlob = await renderPdfPageToBlob(pdf, i, config);
+    const pageName = `page-${String(i).padStart(padWidth, '0')}.${config.ext}`;
+    zip.file(pageName, pageBlob);
+  }
+
+  const zipBlob = await zip.generateAsync({ type: 'blob' });
+  const baseName = sourceFile.name.replace(/\.[^.]+$/, '');
+  return {
+    blob: zipBlob,
+    outputName: `${baseName}-pages.zip`,
+    labelPrefix: `Converted ${pdf.numPages} pages to ${targetFormat} (ZIP)`,
+  };
 }
 
 async function convertImageToPdf(sourceFile) {
@@ -660,14 +693,14 @@ async function triggerConversion(format) {
 
   try {
     let blob;
+    let outputName = buildOutputFilename(sourceFile.name, config.ext);
     let labelPrefix = `Converted to ${format}`;
 
     if (sourceFormat === 'PDF' && (format === 'PNG' || format === 'JPG' || format === 'WEBP')) {
       const result = await convertPdfToImage(sourceFile, format, config);
       blob = result.blob;
-      if (result.numPages > 1) {
-        labelPrefix = `Converted page 1 of ${result.numPages} to ${format}`;
-      }
+      outputName = result.outputName;
+      labelPrefix = result.labelPrefix;
     } else if (DOC_SOURCE_FORMATS.has(sourceFormat) || sourceFormat === 'PDF') {
       const doc = await extractDocumentContent(sourceFile, sourceFormat);
       if (format === 'PDF') {
@@ -685,7 +718,6 @@ async function triggerConversion(format) {
       blob = await convertImageToImage(sourceFile, format, config);
     }
 
-    const outputName = buildOutputFilename(sourceFile.name, config.ext);
     downloadBlob(blob, outputName);
 
     showBanner(
