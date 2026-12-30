@@ -1,0 +1,10 @@
+{
+  "name": "filehub",
+  "version": "0.1.0",
+  "description": "File converter interface with a full-screen drop zone and radial format menu.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "license": "MIT"
+}
