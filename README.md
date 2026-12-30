@@ -5,16 +5,18 @@ Interface prototype for a file converter web app. No actual file conversion is i
 ## Features
 
 - Full-screen drop zone (also clickable to browse).
-- Accepts any dropped file, opening the radial menu only for images and PDFs.
-- Radial menu with four target format segments: `PNG`, `JPG`, `WEBP`, and `PDF`.
+- Accepts images (`PNG`, `JPG`, `WEBP`, `GIF`, `BMP`, `SVG`, etc.) and `PDF` files.
+- Radial menu with four target format segments: `PNG`, `JPG`, `WEBP`, and `PDF` (excluding the source file's own format).
+- Client-side conversion for both **Image ⇄ Image** and **Image ⇄ PDF** (`pdf-lib` and `pdfjs-dist`).
 - Center hub showing the file name, file size, and `"Drop here to cancel"`.
 - Flat, single-font, single-accent (`#FF4D00`) interface with no gradients or glow.
 
 ## How to Run
 
-Requires Node.js (no external dependencies).
+Requires Node.js.
 
 ```bash
+npm install
 npm start
 ```
 

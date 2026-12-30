@@ -2,7 +2,7 @@ const FORMAT_CONFIG = {
   PNG: { mime: 'image/png', ext: 'png', disabled: false, label: 'PNG' },
   JPG: { mime: 'image/jpeg', ext: 'jpg', disabled: false, label: 'JPG' },
   WEBP: { mime: 'image/webp', ext: 'webp', disabled: false, label: 'WEBP' },
-  PDF: { mime: 'application/pdf', ext: 'pdf', disabled: true, label: 'PDF - coming soon' },
+  PDF: { mime: 'application/pdf', ext: 'pdf', disabled: false, label: 'PDF' },
 };
 const ALL_FORMATS = ['PNG', 'JPG', 'WEBP', 'PDF'];
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -278,19 +278,78 @@ async function decodeImage(file) {
   }
 }
 
-async function triggerConversion(format) {
-  if (!activeFile) return;
-  const config = FORMAT_CONFIG[format];
-  if (!config || config.disabled) return;
+let pdfJsPromise = null;
 
-  const sourceFile = activeFile;
-  if (getSourceFormat(sourceFile) === 'PDF') {
-    showBanner('PDF input is not supported yet (requires a PDF library).', true);
-    return;
+async function getPdfJs() {
+  if (!pdfJsPromise) {
+    pdfJsPromise = import('/node_modules/pdfjs-dist/build/pdf.min.mjs').then((pdfjsLib) => {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = '/node_modules/pdfjs-dist/build/pdf.worker.min.mjs';
+      return pdfjsLib;
+    });
+  }
+  return pdfJsPromise;
+}
+
+async function convertPdfToImage(sourceFile, targetFormat, config) {
+  const pdfjsLib = await getPdfJs();
+  const data = new Uint8Array(await sourceFile.arrayBuffer());
+  const pdf = await pdfjsLib.getDocument({ data }).promise;
+  const page = await pdf.getPage(1);
+  const viewport = page.getViewport({ scale: 2 });
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil(viewport.width);
+  canvas.height = Math.ceil(viewport.height);
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Canvas 2D context is unavailable.');
   }
 
-  showBanner(`Converting to ${format}...`, false);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
 
+  await page.render({ canvasContext: ctx, viewport }).promise;
+  const blob = await canvasToBlob(canvas, config.mime, EXPORT_QUALITY);
+  return { blob, numPages: pdf.numPages };
+}
+
+async function convertImageToPdf(sourceFile) {
+  if (!window.PDFLib || !window.PDFLib.PDFDocument) {
+    throw new Error('PDF library failed to load.');
+  }
+
+  let source = null;
+  try {
+    source = await decodeImage(sourceFile);
+    const width = source.naturalWidth || source.width;
+    const height = source.naturalHeight || source.height;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas 2D context is unavailable.');
+    }
+
+    ctx.drawImage(source, 0, 0, width, height);
+    const pngBlob = await canvasToBlob(canvas, 'image/png', 1.0);
+    const pdfDoc = await window.PDFLib.PDFDocument.create();
+    const pngImage = await pdfDoc.embedPng(await pngBlob.arrayBuffer());
+    const page = pdfDoc.addPage([width, height]);
+    page.drawImage(pngImage, { x: 0, y: 0, width, height });
+
+    const pdfBytes = await pdfDoc.save();
+    return new Blob([pdfBytes], { type: 'application/pdf' });
+  } finally {
+    if (source && typeof source.close === 'function') {
+      source.close();
+    }
+  }
+}
+
+async function convertImageToImage(sourceFile, format, config) {
   let source = null;
   try {
     source = await decodeImage(sourceFile);
@@ -311,21 +370,49 @@ async function triggerConversion(format) {
     }
 
     ctx.drawImage(source, 0, 0, width, height);
-    const blob = await canvasToBlob(canvas, config.mime, EXPORT_QUALITY);
+    return await canvasToBlob(canvas, config.mime, EXPORT_QUALITY);
+  } finally {
+    if (source && typeof source.close === 'function') {
+      source.close();
+    }
+  }
+}
+
+async function triggerConversion(format) {
+  if (!activeFile) return;
+  const config = FORMAT_CONFIG[format];
+  if (!config || config.disabled) return;
+
+  const sourceFile = activeFile;
+  const sourceFormat = getSourceFormat(sourceFile);
+  showBanner(`Converting to ${format}...`, false);
+
+  try {
+    let blob;
+    let labelPrefix = `Converted to ${format}`;
+
+    if (sourceFormat === 'PDF') {
+      const result = await convertPdfToImage(sourceFile, format, config);
+      blob = result.blob;
+      if (result.numPages > 1) {
+        labelPrefix = `Converted page 1 of ${result.numPages} to ${format}`;
+      }
+    } else if (format === 'PDF') {
+      blob = await convertImageToPdf(sourceFile);
+    } else {
+      blob = await convertImageToImage(sourceFile, format, config);
+    }
+
     const outputName = buildOutputFilename(sourceFile.name, config.ext);
     downloadBlob(blob, outputName);
 
     showBanner(
-      `Converted to ${format}: ${formatBytes(sourceFile.size)} \u2192 ${formatBytes(blob.size)}`,
+      `${labelPrefix}: ${formatBytes(sourceFile.size)} \u2192 ${formatBytes(blob.size)}`,
       false,
     );
   } catch (error) {
     const detail = error && error.message ? error.message : 'Unable to decode or convert this file.';
     showBanner(`Conversion failed: ${detail}`, true);
-  } finally {
-    if (source && typeof source.close === 'function') {
-      source.close();
-    }
   }
 }
 
